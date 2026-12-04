@@ -23,6 +23,7 @@
 #include "eval_cps.h"
 #include "main.h"
 #include "lispif.h"
+#include "log.h"
 #include "commands.h"
 #include "buffer.h"
 #include "lispbm.h"
@@ -268,6 +269,20 @@ static bool pause_eval(uint32_t num_free, uint32_t timeout_ms) {
 	}
 
 	return timeout_cnt > 0;
+}
+
+// Call right before restarting or deep sleeping. Closes LispBM's files and
+// unmounts the SD card, so the card isn't cut off in the middle of a write: it
+// stays powered through a restart, and a card left mid-write may not answer
+// its initialization afterwards. from_lisp is true when called from an
+// extension, where no other LispBM thread can run. Otherwise the evaluator is
+// paused first, so that no thread writes to a file while it is closed.
+void lispif_prepare_restart(bool from_lisp) {
+	if (!from_lisp) {
+		pause_eval(0, 500);
+	}
+	lispif_close_files();
+	log_unmount_card();
 }
 
 void lispif_process_cmd(unsigned char *data, unsigned int len,
