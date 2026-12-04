@@ -834,6 +834,7 @@ static lbm_value ext_conf_store(lbm_value *args, lbm_uint argn) {
 
 static lbm_value ext_reboot(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
+	lispif_prepare_restart(true);
 	comm_wifi_disconnect();
 	vTaskDelay(50 / portTICK_PERIOD_MS);
 	esp_restart();
@@ -3613,6 +3614,7 @@ static lbm_value ext_sleep_deep(lbm_value *args, lbm_uint argn) {
 		esp_sleep_enable_timer_wakeup((uint32_t)(sleep_time * 1.0e6));
 	}
 
+	lispif_prepare_restart(true);
 	esp_deep_sleep_start();
 
 	return ENC_SYM_TRUE;
@@ -7313,6 +7315,15 @@ void lispif_load_vesc_extensions(bool main_found) {
 	lbm_set_dynamic_load_callback(dynamic_loader);
 }
 
+// Close the files LispBM has open, which flushes what they have buffered.
+void lispif_close_files(void) {
+	for (int i = 0;i < file_now;i++) {
+		fclose(files_open[i]);
+		files_open[i] = 0;
+	}
+	file_now = 0;
+}
+
 void lispif_disable_all_events(void) {
 	if (event_task_running) {
 		xSemaphoreTake(rmsg_mutex, portMAX_DELAY);
@@ -7356,12 +7367,7 @@ void lispif_disable_all_events(void) {
 #endif
 	recv_data_cid = -1;
 
-	for (int i = 0;i < file_now;i++) {
-		fclose(files_open[i]);
-		files_open[i] = 0;
-	}
-
-	file_now = 0;
+	lispif_close_files();
 
 	if (as504x_init_done) {
 		enc_as504x_deinit(&as504x);

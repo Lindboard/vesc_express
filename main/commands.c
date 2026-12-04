@@ -305,6 +305,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 					esp_wifi_stop();
 					#endif
 
+					lispif_prepare_restart(false);
+
 					// Here we must use esp_restart even though that does not play nicely
 					// with USB. That is because we skip image validation in the bootloader
 					// after deep sleep to get a faster boot time, allowing less power draw
@@ -369,6 +371,8 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		#if CONFIG_ESP_WIFI_ENABLED || CONFIG_ESP_WIFI_REMOTE_ENABLED
 		esp_wifi_stop();
 		#endif
+
+		lispif_prepare_restart(false);
 
 		// Deep sleep to reboot as that disconnects USB properly
 //		esp_restart();
