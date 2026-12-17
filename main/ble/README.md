@@ -14,6 +14,7 @@ connect, discover their services, exchange data, and handle pairing.
 ## Contents
 
 - [Configuration](#configuration)
+- [Stopping and starting Bluetooth](#stopping-and-starting-bluetooth)
 - [Quick start: custom server](#quick-start-custom-server)
 - [Data formats and limits](#data-formats-and-limits)
 - [Server API](#server-api)
@@ -79,6 +80,31 @@ With `ble-mode = 0` and `ble-mode-lbm = 2`, the board acts only as a client. It
 does not advertise or register local server services. Use USB or CAN for
 configuration. This mode avoids the VESC transport buffers and scripted server
 allocations, but the shared BLE host and controller still use memory.
+
+## Stopping and starting Bluetooth
+
+While Bluetooth runs, Wi-Fi has to use power saving to share the radio, which
+makes transfers over Wi-Fi several times slower. A script can stop Bluetooth
+for a large download and start it again afterwards, without rebooting:
+
+```clojure
+(ble-enable false) ; Stop Bluetooth, Wi-Fi power saving off
+; ... download over Wi-Fi ...
+(ble-enable true)  ; Wi-Fi power saving on, start Bluetooth
+(ble-set-name "My device")
+(ble-start-app)
+; Add the services again with ble-add-service
+```
+
+`(ble-enable enabled)` returns `t` when Bluetooth is in the requested state.
+Stopping closes every connection, waits for them to close, and frees the
+Bluetooth stack's memory. Scripted services, advertising data and the name set
+with `ble-set-name` are lost, so set them up again after starting. While
+Bluetooth is stopped, the other BLE extensions fail, and `(ble-enabled)`
+returns `nil`.
+
+Both are available when `ble-mode-lbm` is not 0. Bluetooth has to be enabled in
+the configuration at boot; `ble-enable` does not change the configuration.
 
 ## Quick start: custom server
 

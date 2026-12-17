@@ -22,6 +22,7 @@
 #include <string.h>
 
 #include "custom_ble.h"
+#include "comm_ble.h"
 #include "lispif_events.h"
 #include "lbm_vesc_utils.h"
 #include "utils.h"
@@ -750,6 +751,38 @@ static lbm_value ext_ble_start_app(lbm_value *args, lbm_uint argn) {
 			return ENC_SYM_EERROR;
 		}
 	}
+}
+
+/**
+ * signature: (ble-enable enabled:bool) -> bool
+ *
+ * Starts or stops Bluetooth. Stopping disconnects every connection, frees the
+ * stack's memory and turns off Wi-Fi power saving, which Wi-Fi needs while
+ * Bluetooth runs and which makes it several times slower. Starting turns power
+ * saving back on first. Services, advertising data and the name are lost when
+ * stopping, so call ble-set-name, ble-start-app and ble-add-service again
+ * after starting. Blocks until the connections are closed, up to a few
+ * seconds.
+ *
+ * @return True if Bluetooth is now in the requested state.
+ */
+static lbm_value ext_ble_enable(lbm_value *args, lbm_uint argn) {
+	if (argn != 1) {
+		lbm_set_error_reason((char *)lbm_error_str_num_args);
+		return ENC_SYM_EERROR;
+	}
+	return comm_ble_set_enabled(!lbm_is_symbol_nil(args[0])) ? ENC_SYM_TRUE : ENC_SYM_NIL;
+}
+
+/**
+ * signature: (ble-enabled) -> bool
+ *
+ * @return Whether Bluetooth is running, see ble-enable.
+ */
+static lbm_value ext_ble_enabled(lbm_value *args, lbm_uint argn) {
+	(void)args;
+	(void)argn;
+	return comm_ble_enabled() ? ENC_SYM_TRUE : ENC_SYM_NIL;
 }
 
 /**
@@ -1655,6 +1688,11 @@ void lispif_load_ble_extensions(BLE_MODE_LBM mode) {
 		{ "ble-client-event", ext_ble_client_event },
 		{ "ble-client-dropped", ext_ble_client_dropped },
 	};
+	static const ble_extension_t common_extensions[] = {
+		{ "ble-enable", ext_ble_enable },
+		{ "ble-enabled", ext_ble_enabled },
+	};
 	register_extensions(server_extensions, sizeof(server_extensions) / sizeof(server_extensions[0]), server);
 	register_extensions(client_extensions, sizeof(client_extensions) / sizeof(client_extensions[0]), client);
+	register_extensions(common_extensions, sizeof(common_extensions) / sizeof(common_extensions[0]), server || client);
 }

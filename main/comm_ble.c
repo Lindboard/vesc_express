@@ -47,6 +47,9 @@
 #if !CONFIG_IDF_TARGET_ESP32P4
 #include "esp_bt.h"
 #endif
+#if CONFIG_ESP_WIFI_ENABLED && !CONFIG_IDF_TARGET_ESP32P4
+#include "esp_wifi.h"
+#endif
 
 #define GATTS_CHAR_VAL_LEN_MAX 255
 #define DEFAULT_BLE_MTU        20
@@ -86,7 +89,10 @@ void ble_store_config_init(void);
 static volatile bool has_synced;
 static uint8_t own_addr_type;
 static ble_event_cb_t event_cb;
-static TaskHandle_t host_task;
+static volatile TaskHandle_t host_task;
+// Whether the controller and host are initialized, so that the event queue
+// exists. Bluetooth can be stopped and started again at runtime.
+static volatile bool host_running;
 
 typedef struct {
 	struct ble_npl_event event;
@@ -121,7 +127,7 @@ static int char2_read_handler(uint16_t conn_id, uint16_t attr_handle, struct ble
 }
 
 static void start_advertising(void) {
-	if (backup.config.ble_mode == BLE_MODE_DISABLED || is_connected || custom_ble_started()) {
+	if (backup.config.ble_mode == BLE_MODE_DISABLED || is_connected || custom_ble_started() || !has_synced) {
 		return;
 	}
 	uint8_t adv_data[21] = { 2, BLE_HS_ADV_TYPE_FLAGS, BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP, 17,
@@ -329,12 +335,33 @@ static const struct ble_gatt_svc_def ble_services[] = {
 	{ 0 },
 };
 
-static void free_packet_resources(void) {
+// Frees the packet buffers and drops queued packets, keeping the mutex and
+// queue for a restart.
+static void release_packet_buffers(void) {
+	if (send_mutex) {
+		xSemaphoreTake(send_mutex, portMAX_DELAY);
+	}
 	free(packet_state);
 	packet_state = NULL;
 	free(char1_str);
 	char1_str = NULL;
 	char2_str = NULL;
+	free(send_current);
+	send_current = NULL;
+	notify_len = 0;
+	if (send_queue) {
+		ble_tx_packet_t *packet;
+		while (xQueueReceive(send_queue, &packet, 0) == pdTRUE) {
+			free(packet);
+		}
+	}
+	if (send_mutex) {
+		xSemaphoreGive(send_mutex);
+	}
+}
+
+static void free_packet_resources(void) {
+	release_packet_buffers();
 	if (send_queue) {
 		vQueueDelete(send_queue);
 		send_queue = NULL;
@@ -346,11 +373,18 @@ static void free_packet_resources(void) {
 }
 
 void comm_ble_init(void) {
+	if (host_running) {
+		return;
+	}
 	bool vesc_enabled = backup.config.ble_mode != BLE_MODE_DISABLED;
 	if (vesc_enabled) {
-		send_mutex = xSemaphoreCreateMutex();
-		// A Lisp error report can enqueue several packets before the host drains it.
-		send_queue = xQueueCreate(32, sizeof(ble_tx_packet_t *));
+		if (!send_mutex) {
+			send_mutex = xSemaphoreCreateMutex();
+		}
+		if (!send_queue) {
+			// A Lisp error report can enqueue several packets before the host drains it.
+			send_queue = xQueueCreate(32, sizeof(ble_tx_packet_t *));
+		}
 
 		packet_state = calloc(1, sizeof(PACKET_STATE_t));
 		char1_str = calloc(2, GATTS_CHAR_VAL_LEN_MAX);
@@ -370,6 +404,7 @@ void comm_ble_init(void) {
 	bool server_enabled = vesc_enabled || backup.config.ble_mode_lbm == BLE_MODE_LBM_SERVER ||
 		backup.config.ble_mode_lbm == BLE_MODE_LBM_CLIENT_SERVER;
 	int res = comm_ble_host_init((char *)backup.config.ble_name, encrypted, server_enabled ? gap_event_handler : NULL);
+	bool host_initialized = res == 0;
 	if (res == 0 && vesc_enabled) {
 		ble_npl_callout_init(&send_callout, nimble_port_get_dflt_eventq(), send_queued_packets, NULL);
 		res = ble_gatts_count_cfg(ble_services);
@@ -382,9 +417,14 @@ void comm_ble_init(void) {
 	}
 	if (res != 0) {
 		commands_printf("BLE initialization failed: %d", res);
+		if (host_initialized) {
+			// So that a later start can initialize it again.
+			nimble_port_deinit();
+		}
 		free_packet_resources();
 		return;
 	}
+	host_running = true;
 	comm_ble_host_start();
 }
 
@@ -397,11 +437,15 @@ int comm_ble_mtu_now(void) {
 }
 
 void comm_ble_send_packet(unsigned char *data, unsigned int len) {
-	if (packet_state) {
-		xSemaphoreTake(send_mutex, portMAX_DELAY);
-		packet_send_packet(data, len, packet_state);
-		xSemaphoreGive(send_mutex);
+	if (!send_mutex) {
+		return;
 	}
+	// Checked under the mutex, since stopping Bluetooth frees the state.
+	xSemaphoreTake(send_mutex, portMAX_DELAY);
+	if (packet_state) {
+		packet_send_packet(data, len, packet_state);
+	}
+	xSemaphoreGive(send_mutex);
 }
 
 static void ble_call_handler(struct ble_npl_event *event) {
@@ -411,6 +455,9 @@ static void ble_call_handler(struct ble_npl_event *event) {
 }
 
 int comm_ble_host_call(int (*callback)(void *arg), void *arg) {
+	if (!host_running) {
+		return BLE_HS_EDISABLED;
+	}
 	if (xTaskGetCurrentTaskHandle() == host_task) {
 		return callback(arg);
 	}
@@ -506,6 +553,8 @@ static void ble_host_task(void *arg) {
 	(void)arg;
 	host_task = xTaskGetCurrentTaskHandle();
 	nimble_port_run();
+	// Tells comm_ble_stop that the task is about to delete itself.
+	host_task = NULL;
 	nimble_port_freertos_deinit();
 }
 
@@ -514,7 +563,75 @@ void comm_ble_host_start(void) {
 }
 
 bool comm_ble_host_ready(void) {
-	return has_synced;
+	return host_running && has_synced;
+}
+
+bool comm_ble_enabled(void) {
+	return host_running;
+}
+
+// Wi-Fi has to use power saving while the Bluetooth controller runs, which
+// makes it several times slower. Turned off while Bluetooth is stopped.
+static void set_wifi_power_save(bool on) {
+#if CONFIG_ESP_WIFI_ENABLED && !CONFIG_IDF_TARGET_ESP32P4
+	// Fails harmlessly when Wi-Fi isn't initialized.
+	esp_wifi_set_ps(on ? WIFI_PS_MIN_MODEM : WIFI_PS_NONE);
+#else
+	(void)on;
+#endif
+}
+
+static bool comm_ble_stop(void) {
+	if (!host_running) {
+		return true;
+	}
+	if (xTaskGetCurrentTaskHandle() == host_task) {
+		return false;
+	}
+	// No new advertising while connections are terminated, and host calls
+	// fail instead of waiting on a queue that is no longer serviced.
+	has_synced = false;
+	host_running = false;
+	if (nimble_port_stop() != 0) {
+		host_running = true;
+		has_synced = true;
+		return false;
+	}
+	// The host task must be gone before the host is started again.
+	for (int i = 0; i < 100 && host_task; i++) {
+		vTaskDelay(pdMS_TO_TICKS(10));
+	}
+	vTaskDelay(1);
+	nimble_port_deinit();
+
+	is_connected = false;
+	notify_enabled = false;
+	conn_itvl_requested = false;
+	notify_conn_id = BLE_HS_CONN_HANDLE_NONE;
+	ble_current_mtu = DEFAULT_BLE_MTU;
+	char2_handle = 0;
+	release_packet_buffers();
+	custom_ble_deinit();
+	LED_BLUE_OFF();
+	return true;
+}
+
+bool comm_ble_set_enabled(bool enabled) {
+	if (enabled) {
+		if (host_running) {
+			return true;
+		}
+		// Before the controller starts, since coexistence requires it.
+		set_wifi_power_save(true);
+		custom_ble_init();
+		comm_ble_init();
+		return host_running;
+	}
+	if (!comm_ble_stop()) {
+		return false;
+	}
+	set_wifi_power_save(false);
+	return true;
 }
 
 static int ble_host_gap_event_handler(struct ble_gap_event *event, void *arg) {
@@ -552,6 +669,12 @@ int comm_ble_host_advertise(struct ble_gap_adv_params *params, const uint8_t *ad
 }
 #else
 void comm_ble_init(void) {
+}
+bool comm_ble_enabled(void) {
+	return false;
+}
+bool comm_ble_set_enabled(bool enabled) {
+	return !enabled;
 }
 bool comm_ble_is_connected(void) {
 	return false;

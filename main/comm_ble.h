@@ -28,6 +28,12 @@ void comm_ble_init(void);
 bool comm_ble_is_connected(void);
 int comm_ble_mtu_now(void);
 void comm_ble_send_packet(unsigned char *data, unsigned int len);
+// Starts or stops Bluetooth at runtime, when it was enabled in the config at
+// boot. Stopping turns off Wi-Fi power saving, starting turns it back on.
+// Services added by scripts have to be added again after a restart. Returns
+// whether Bluetooth is in the requested state.
+bool comm_ble_set_enabled(bool enabled);
+bool comm_ble_enabled(void);
 
 #if CONFIG_BT_NIMBLE_ENABLED
 #include "host/ble_hs.h"
