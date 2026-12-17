@@ -173,6 +173,7 @@ typedef struct {
 	lbm_uint test_version;
 	lbm_uint commit;
 	lbm_uint user_commit;
+	lbm_uint image_sha256;
 
 	// Rates
 	lbm_uint rate_100k;
@@ -320,6 +321,8 @@ static bool compare_symbol(lbm_uint sym, lbm_uint *comp) {
 			lbm_add_symbol_const("commit", comp);
 		} else if (comp == &syms_vesc.user_commit) {
 			lbm_add_symbol_const("user-commit", comp);
+		} else if (comp == &syms_vesc.image_sha256) {
+			lbm_add_symbol_const("image-sha256", comp);
 		}
 
 		else if (comp == &syms_vesc.rate_100k) {
@@ -4461,6 +4464,8 @@ typedef struct {
 	uint8_t test_version;
 	char commit_hash[47];
 	char user_commit_hash[47];
+	// In hex, or empty if the unit didn't send it.
+	char image_sha256[65];
 } fw_info_t;
 
 static send_func_t fw_send_func_old;
@@ -4515,12 +4520,21 @@ static void fw_reply_func(unsigned char *data, unsigned int len) {
 			strlen((char *)fw_reply_fw_info.user_commit_hash) + 1;
 		index += user_commit_hash_size;
 
+		if (len >= index + 32) {
+			for (int i = 0; i < 32; i++) {
+				snprintf((char *)fw_reply_fw_info.image_sha256 + 2 * i, 3, "%02x", data[index + i]);
+			}
+		} else {
+			fw_reply_fw_info.image_sha256[0] = '\0';
+		}
+		size_t image_sha256_size = strlen((char *)fw_reply_fw_info.image_sha256) + 1;
+
 		if (fw_rx_cid >= 0) {
 			lbm_flat_value_t v;
 
 			// If start flatten succeeds the f_*-operations will also succeed if the
 			// size calculation here is correct.
-			if (!start_flatten_with_gc(&v, 65 + commit_hash_size + user_commit_hash_size)) {
+			if (!start_flatten_with_gc(&v, 82 + commit_hash_size + user_commit_hash_size + image_sha256_size)) {
 				lbm_unblock_ctx_unboxed(fw_rx_cid, ENC_SYM_MERROR);
 			}
 
@@ -4571,6 +4585,18 @@ static void fw_reply_func(unsigned char *data, unsigned int len) {
 				f_lbm_array(&v, user_commit_hash_size,
 						(uint8_t*) fw_reply_fw_info.user_commit_hash);
 			} // +5 + user_commit_hash_size
+			f_cons(&v); // +1
+
+			// ('image-sha256 . str)
+			f_cons(&v); // +1
+			compare_symbol(0, &syms_vesc.image_sha256);
+			f_sym(&v, syms_vesc.image_sha256); // +5
+			if (fw_reply_fw_info.image_sha256[0] == '\0') {
+				f_sym(&v, SYM_NIL);
+			} else {
+				f_lbm_array(&v, image_sha256_size,
+						(uint8_t*) fw_reply_fw_info.image_sha256);
+			} // +5 + image_sha256_size
 			f_sym(&v, SYM_NIL); // +5
 
 			lbm_finish_flatten(&v);
@@ -4948,9 +4974,10 @@ static lbm_value ext_fw_info(lbm_value *args, lbm_uint argn) {
 		('test-version uint)
 		('commit . str)
 		('user-commit . str)
+		('image-sha256 . str)
 	)
 	*/
-	lbm_value assoc_list = lbm_allocate_empty_list(4);
+	lbm_value assoc_list = lbm_allocate_empty_list(5);
 	if (assoc_list == ENC_SYM_MERROR) {
 		return ENC_SYM_MERROR;
 	}
@@ -4958,8 +4985,8 @@ static lbm_value ext_fw_info(lbm_value *args, lbm_uint argn) {
 	if (version_list == ENC_SYM_MERROR) {
 		return ENC_SYM_MERROR;
 	}
-	lbm_value property_cons_cells[4];
-	for (size_t i = 0; i < 4; i++) {
+	lbm_value property_cons_cells[5];
+	for (size_t i = 0; i < 5; i++) {
 		property_cons_cells[i] = lbm_cons(ENC_SYM_NIL, ENC_SYM_NIL);
 		if (property_cons_cells[i] == ENC_SYM_MERROR) {
 			return ENC_SYM_MERROR;
@@ -4971,6 +4998,12 @@ static lbm_value ext_fw_info(lbm_value *args, lbm_uint argn) {
 	}
 	lbm_value user_commit_str;
 	if (!lbm_heap_allocate_array(&user_commit_str, 47)) {
+		lbm_heap_explicit_free_array(user_commit_str);
+		return ENC_SYM_MERROR;
+	}
+	lbm_value image_sha256_str;
+	if (!lbm_heap_allocate_array(&image_sha256_str, 65)) {
+		lbm_heap_explicit_free_array(commit_str);
 		lbm_heap_explicit_free_array(user_commit_str);
 		return ENC_SYM_MERROR;
 	}
@@ -5004,6 +5037,7 @@ static lbm_value ext_fw_info(lbm_value *args, lbm_uint argn) {
 		compare_symbol(0, &syms_vesc.test_version);
 		compare_symbol(0, &syms_vesc.commit);
 		compare_symbol(0, &syms_vesc.user_commit);
+		compare_symbol(0, &syms_vesc.image_sha256);
 
 		size_t i = 0;
 		for (lbm_value current = assoc_list; lbm_is_cons(current); current = lbm_cdr(current)) {
@@ -5043,6 +5077,13 @@ static lbm_value ext_fw_info(lbm_value *args, lbm_uint argn) {
 				lbm_array_shrink(user_commit_str, len + 1);
 			}
 		}
+		lbm_set_car_and_cdr(property_cons_cells[4], lbm_enc_sym(syms_vesc.image_sha256), image_sha256_str);
+		if (fw_reply_fw_info.image_sha256[0] == '\0') {
+			lbm_set_cdr(property_cons_cells[4], ENC_SYM_NIL);
+			lbm_heap_explicit_free_array(image_sha256_str);
+		} else {
+			memcpy(lbm_dec_str(image_sha256_str), (char *)fw_reply_fw_info.image_sha256, 65);
+		}
 
 		return assoc_list;
 	} else {
@@ -5051,6 +5092,7 @@ static lbm_value ext_fw_info(lbm_value *args, lbm_uint argn) {
 		// automatically.
 		lbm_heap_explicit_free_array(commit_str);
 		lbm_heap_explicit_free_array(user_commit_str);
+		lbm_heap_explicit_free_array(image_sha256_str);
 
 		lbm_block_ctx_from_extension_timeout(2.0);
 		return ENC_SYM_NIL;

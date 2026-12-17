@@ -213,6 +213,33 @@ void commands_init(void) {
 	init_done = true;
 }
 
+/**
+ * The SHA-256 of the running app image, the one esptool appends to it, so
+ * whoever installed the image can check that it was booted. Computed on the
+ * first call, as it reads the whole image.
+ *
+ * @param out
+ * Where the 32 bytes of the hash are written.
+ *
+ * @return
+ * Whether the hash is available.
+ */
+bool commands_running_image_sha256(uint8_t *out) {
+	static uint8_t sha256[32];
+	static int state = 0; // 0: not computed yet, 1: ok, -1: failed
+
+	if (state == 0) {
+		const esp_partition_t *running = esp_ota_get_running_partition();
+		state = running && esp_partition_get_sha256(running, sha256) == ESP_OK ? 1 : -1;
+	}
+
+	if (state > 0) {
+		memcpy(out, sha256, sizeof(sha256));
+	}
+
+	return state > 0;
+}
+
 void commands_process_packet(unsigned char *data, unsigned int len,
 		send_func_t reply_func) {
 	if (!len) {
@@ -1100,7 +1127,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		}
 
 		int32_t ind = 0;
-		uint8_t send_buffer[98];
+		uint8_t send_buffer[130];
 
 		send_buffer[ind++] = COMM_FW_INFO;
 
@@ -1118,6 +1145,13 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		char *user_commit_hash = "";
 #endif
 		buffer_append_str_max_len(send_buffer, user_commit_hash, 46, &ind);
+
+		// Last, so older parsers ignore it.
+		uint8_t image_sha256[32];
+		if (commands_running_image_sha256(image_sha256)) {
+			memcpy(send_buffer + ind, image_sha256, sizeof(image_sha256));
+			ind += sizeof(image_sha256);
+		}
 
 		reply_func(send_buffer, ind);
 	} break;
