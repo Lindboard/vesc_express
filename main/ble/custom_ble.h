@@ -365,6 +365,10 @@ bool custom_ble_started(void);
 
 void custom_ble_init(void);
 
+// Frees what custom_ble_init and scripts allocated, after the host is stopped,
+// so that custom_ble_init can run again.
+void custom_ble_deinit(void);
+
 // Count dynamic server resources before the shared host is started.
 int custom_ble_reserve_resources(void);
 

@@ -138,7 +138,8 @@ static attr_instance_t *get_attr(uint16_t handle) {
 }
 
 static void start_advertising(void) {
-	if (conn_id != BLE_HS_CONN_HANDLE_NONE) {
+	// Not while Bluetooth is stopping, and on sync the host asks again.
+	if (conn_id != BLE_HS_CONN_HANDLE_NONE || !comm_ble_host_ready()) {
 		return;
 	}
 	uint8_t adv_data[31] = { 2, BLE_HS_ADV_TYPE_FLAGS, BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP, 17,
@@ -835,6 +836,37 @@ void custom_ble_init(void) {
 	size_t len = strnlen((char *)backup.config.ble_name, sizeof(backup.config.ble_name));
 	memcpy(device_name, (const char *)backup.config.ble_name, len);
 	device_name[len] = '\0';
+}
+
+void custom_ble_deinit(void) {
+	if (custom_services) {
+		for (unsigned int i = 0; i < service_capacity; i++) {
+			free_service(&custom_services[i]);
+		}
+		free(custom_services);
+		custom_services = NULL;
+	}
+	if (attr_mutex) {
+		vSemaphoreDelete(attr_mutex);
+		attr_mutex = NULL;
+	}
+	if (client_events) {
+		vQueueDelete(client_events);
+		client_events = NULL;
+	}
+	for (unsigned int i = 0; i < BLE_CLIENT_CONNECTIONS_MAX; i++) {
+		memset(&client_connections[i], 0, sizeof(client_connections[i]));
+		client_connections[i].conn = BLE_HS_CONN_HANDLE_NONE;
+	}
+	has_started = false;
+	init_result = CUSTOM_BLE_NOT_STARTED;
+	custom_service_len = 0;
+	custom_attr_len = 0;
+	conn_id = BLE_HS_CONN_HANDLE_NONE;
+	use_custom_adv_data = false;
+	client_connecting = false;
+	client_pair_on_connect = false;
+	client_pair_policy_pending = false;
 }
 
 int custom_ble_reserve_resources(void) {
