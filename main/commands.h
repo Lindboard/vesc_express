@@ -28,6 +28,7 @@ typedef void (*send_func_t)(unsigned char *, unsigned int);
 
 // Functions
 void commands_init(void);
+bool commands_running_image_sha256(uint8_t *out);
 void commands_process_packet(
 	unsigned char *data, unsigned int len, send_func_t reply_func
 );
