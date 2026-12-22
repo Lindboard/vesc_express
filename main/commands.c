@@ -29,6 +29,7 @@
 #include "freertos/semphr.h"
 
 #include "commands.h"
+#include "user_commit.h"
 #include "conf_custom.h"
 #include "datatypes.h"
 #include "conf_general.h"
@@ -1114,12 +1115,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	case COMM_FW_INFO: {
 		// Write at most the first max_len characters of str into buffer,
 		// followed by a null byte.
-		void buffer_append_str_max_len(uint8_t *buffer, char *str, size_t max_len, int32_t *index) {
-			// Hides the string literal from the compiler, which would otherwise
-			// take its length at build time. A build may patch the commit into
-			// the binary afterwards, padded with null bytes, and the image hash
-			// after it must follow the string's actual end.
-			__asm__("" : "+r"(str));
+		void buffer_append_str_max_len(uint8_t *buffer, const char *str, size_t max_len, int32_t *index) {
 			size_t str_len = strlen(str);
 			if (str_len > max_len) {
 				str_len = max_len;
@@ -1144,11 +1140,6 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 
 		// We don't include the branch name unfortunately
 		buffer_append_str_max_len(send_buffer, GIT_COMMIT_HASH, 46, &ind);
-#ifdef USER_GIT_COMMIT_HASH
-		char *user_commit_hash = USER_GIT_COMMIT_HASH;
-#else
-		char *user_commit_hash = "";
-#endif
 		buffer_append_str_max_len(send_buffer, user_commit_hash, 46, &ind);
 
 		// Last, so older parsers ignore it.

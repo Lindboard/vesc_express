@@ -9,6 +9,7 @@ set(COMPONENT_SRCS
 "packet.c"
 "crc.c"
 "commands.c"
+"user_commit.c"
 "conf_custom.c"
 "terminal.c"
 "mempools.c"
