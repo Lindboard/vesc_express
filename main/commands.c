@@ -1111,6 +1111,11 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 		// Write at most the first max_len characters of str into buffer,
 		// followed by a null byte.
 		void buffer_append_str_max_len(uint8_t *buffer, char *str, size_t max_len, int32_t *index) {
+			// Hides the string literal from the compiler, which would otherwise
+			// take its length at build time. A build may patch the commit into
+			// the binary afterwards, padded with null bytes, and the image hash
+			// after it must follow the string's actual end.
+			__asm__("" : "+r"(str));
 			size_t str_len = strlen(str);
 			if (str_len > max_len) {
 				str_len = max_len;
