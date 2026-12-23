@@ -18,6 +18,7 @@
  */
 
 #include "flash_helper.h"
+#include "lisp_rescue.h"
 #include "esp_partition.h"
 #include "crc.h"
 #include "buffer.h"
@@ -200,6 +201,10 @@ bool flash_helper_erase_code(int ind, int size) {
 	}
 
 	free(erased_data);
+
+	if (ind == CODE_IND_LISP) {
+		lisp_rescue_lisp_erased();
+	}
 	return true;
 }
 

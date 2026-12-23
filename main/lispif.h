@@ -50,6 +50,8 @@ void lispif_process_can2(uint32_t can_id, uint8_t *data8, int len, bool is_ext);
 void lispif_process_custom_app_data(unsigned char *data, unsigned int len);
 void lispif_process_rmsg(int slot, unsigned char *data, unsigned int len);
 void lispif_add_ext_load_callback(void (*p_func)(bool));
+// The running program's package: the Lisp partition, or the rescue Lisp.
+const uint8_t *lispif_running_package(uint32_t *size);
 void lispif_add_dyn_load_callback(bool (*p_func)(const char*, const char**));
 bool lispif_is_eval_task(void);
 

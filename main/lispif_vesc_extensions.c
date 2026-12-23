@@ -3686,8 +3686,9 @@ static lbm_value ext_rtc_data(lbm_value *args, lbm_uint argn) {
 
 // (import "path" 'sym): the path is only used by VESC Tool at upload time
 // to bundle the file into the (name, offset, len) table appended after the
-// program's own source in the CODE_IND_LISP flash region. Looks sym up in
-// that table and shares the matching flash range as a const array.
+// program's own source in the CODE_IND_LISP flash region, or in the rescue
+// Lisp when that runs. Looks sym up in that table and shares the matching
+// flash range as a const array.
 static lbm_value ext_import(lbm_value *args, lbm_uint argn) {
 	if (argn != 2 || !lbm_is_array_r(args[0]) || !lbm_is_symbol(args[1])) {
 		return ENC_SYM_TERROR;
@@ -3700,8 +3701,9 @@ static lbm_value ext_import(lbm_value *args, lbm_uint argn) {
 		return ENC_SYM_EERROR;
 	}
 
-	const char *code_data = (const char*)flash_helper_code_data_raw(CODE_IND_LISP);
-	int32_t code_len = (int32_t)flash_helper_code_size_raw(CODE_IND_LISP);
+	uint32_t package_size;
+	const char *code_data = (const char*)lispif_running_package(&package_size);
+	int32_t code_len = (int32_t)package_size;
 	if (!code_data || code_len <= 8) {
 		lbm_set_error_reason("No program stored to import from");
 		return ENC_SYM_EERROR;

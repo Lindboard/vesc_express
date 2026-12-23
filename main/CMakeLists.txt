@@ -19,6 +19,7 @@ set(COMPONENT_SRCS
 "nmea.c"
 "utils.c"
 "flash_helper.c"
+"lisp_rescue.c"
 "rb.c"
 "bms.c"
 "log_comm.c"
@@ -164,6 +165,13 @@ if(CONFIG_BT_NIMBLE_ENABLED)
     idf_component_get_property(bt_dir bt COMPONENT_DIR)
     target_include_directories(${COMPONENT_LIB} PRIVATE
         "${bt_dir}/host/nimble/nimble/nimble/host/src")
+endif()
+
+# Optional rescue Lisp package (.lpkg), see lisp_rescue.h.
+if(DEFINED ENV{HW_RESCUE_LPKG})
+    configure_file("$ENV{HW_RESCUE_LPKG}" "${CMAKE_CURRENT_BINARY_DIR}/rescue.lpkg" COPYONLY)
+    target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/rescue.lpkg" BINARY)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE HW_HAS_RESCUE_LPKG)
 endif()
 
 if(NOT DEFINED ENV{HW_SRC} AND NOT DEFINED ENV{HW_HEADER})

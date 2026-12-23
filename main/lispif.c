@@ -29,6 +29,7 @@
 #include "lispbm.h"
 #include "mempools.h"
 #include "flash_helper.h"
+#include "lisp_rescue.h"
 #include "lbm_prof.h"
 #include "esp_timer.h"
 #include "utils.h"
@@ -68,6 +69,10 @@ static lbm_extension_t extension_storage[EXTENSION_STORAGE_SIZE + PACKAGE_EXTENS
 static bool string_tok_valid = false;
 static volatile lbm_uint *image_ptr = 0;
 static int image_max_ind = 0;
+// The running program's package, as stored in the Lisp partition: the
+// partition itself, or the rescue.
+static const uint8_t *running_package = 0;
+static uint32_t running_package_size = 0;
 
 static TaskHandle_t eval_task = 0;
 static volatile bool lisp_thd_running = false;
@@ -878,6 +883,24 @@ bool lispif_restart(bool print, bool load_code) {
 	char *code_data = (char*)flash_helper_code_data_ptr(CODE_IND_LISP);
 	int32_t code_len = flash_helper_code_size(CODE_IND_LISP);
 
+	// The image goes after the stored program, also for the rescue.
+	char *image_base = code_data ? code_data : (char*)flash_helper_code_data_raw(CODE_IND_LISP);
+	int32_t image_ofs = code_data ? code_len : 0;
+
+	running_package = flash_helper_code_data_raw(CODE_IND_LISP);
+	running_package_size = flash_helper_code_size_raw(CODE_IND_LISP);
+
+	lisp_rescue_reason rescue = load_code ? lisp_rescue_check() : LISP_RESCUE_NONE;
+	if (rescue != LISP_RESCUE_NONE) {
+		running_package = lisp_rescue_package(&running_package_size);
+		int32_t ind = 0;
+		code_len = buffer_get_uint32(running_package, &ind);
+		code_data = (char*)running_package + 8;
+		if (print) {
+			commands_printf_lisp("Running the rescue Lisp");
+		}
+	}
+
 	if (!load_code || (code_data != 0 && code_len > 0)) {
 		lispif_disable_all_events();
 
@@ -902,10 +925,10 @@ bool lispif_restart(bool print, bool load_code) {
 
 		bool new_image_created = false;
 		image_max_ind = 0;
-		image_ptr = (lbm_uint*)(code_data + code_len + 32);
+		image_ptr = (lbm_uint*)(image_base + image_ofs + 32);
 		image_ptr = (lbm_uint*)((uint32_t)image_ptr & 0xFFFFFFF0);
-		if ((((uint32_t)code_data + flash_helper_code_size_raw(CODE_IND_LISP))) > (uint32_t)image_ptr) {
-			uint32_t image_len = ((uint32_t)code_data + flash_helper_code_size_raw(CODE_IND_LISP)) - (uint32_t)image_ptr;
+		if ((((uint32_t)image_base + flash_helper_code_size_raw(CODE_IND_LISP))) > (uint32_t)image_ptr) {
+			uint32_t image_len = ((uint32_t)image_base + flash_helper_code_size_raw(CODE_IND_LISP)) - (uint32_t)image_ptr;
 			image_len /= sizeof(lbm_uint);
 			image_len &= 0xFFFFFFF0;
 
@@ -931,8 +954,11 @@ bool lispif_restart(bool print, bool load_code) {
 			const esp_partition_t *running = esp_ota_get_running_partition();
 			esp_app_desc_t running_app_info;
 			esp_ota_get_partition_description(running, &running_app_info);
+			// R for the rescue, so switching between it and the stored program
+			// rebuilds the image.
 			char ver_str[32];
-			snprintf(ver_str, sizeof(ver_str), "%02X%02X%02X%02X%02X%02X%02X%02X-%08X",
+			snprintf(ver_str, sizeof(ver_str), "%s%02X%02X%02X%02X%02X%02X%02X%02X-%08X",
+				rescue != LISP_RESCUE_NONE ? "R" : "",
 				running_app_info.app_elf_sha256[0], running_app_info.app_elf_sha256[1], running_app_info.app_elf_sha256[2], running_app_info.app_elf_sha256[3],
 				running_app_info.app_elf_sha256[4], running_app_info.app_elf_sha256[5], running_app_info.app_elf_sha256[6], running_app_info.app_elf_sha256[7],
 				(unsigned int)(uintptr_t)flash_helper_code_data_raw(CODE_IND_LISP));
@@ -977,6 +1003,7 @@ bool lispif_restart(bool print, bool load_code) {
 		}
 		
 		lispif_load_vesc_extensions(main_found);
+		lisp_rescue_load_extensions(rescue);
 #ifdef HW_USE_NAV
 		lispif_nav_load_extensions();
 #endif
@@ -1023,6 +1050,11 @@ bool lispif_restart(bool print, bool load_code) {
 	}
 
 	return res;
+}
+
+const uint8_t *lispif_running_package(uint32_t *size) {
+	*size = running_package_size;
+	return running_package;
 }
 
 void lispif_add_ext_load_callback(void (*p_func)(bool)) {
